@@ -240,6 +240,8 @@ class RoutePCell(pya.PCellDeclarationHelper):
         # route built from PDK cells: a 90-degree bend cell at every corner, straight cells in between
         self.param("bend_cell", self.TypeString, "PDK bend cell (empty = drawn bends)", default="")
         self.param("straight_cell", self.TypeString, "PDK straight cell (with a length parameter)", default="")
+        self.param("bend_lib", self.TypeString,
+                   "Bend cell from: empty = PDK PCell, '.' = a cell of this layout, else a library (fixed cell)", default="")
         self.param("via_block", self.TypeDouble, "Via block size [um] (0 = route width, in 5 um units)", default=0.0)
         self.param("via_cut", self.TypeDouble, "Via cut size [um]", default=VIA_CUT)
         self.param("via_space", self.TypeDouble, "Via cut spacing [um]", default=VIA_PITCH - VIA_CUT)
@@ -311,7 +313,7 @@ class RoutePCell(pya.PCellDeclarationHelper):
         # the PDK waveguide cell only accepts horizontal / vertical end segments (pin directions)
         manhattan_ends = all(abs(a.x - b.x) < 1e-9 or abs(a.y - b.y) < 1e-9
                              for a, b in ((wp[0], wp[1]), (wp[-2], wp[-1])))
-        if self.bend_cell.strip() and lib is not None:
+        if self.bend_cell.strip() and (lib is not None or self.bend_lib.strip()):
             self._from_cells(rt, lib)
         elif self.waveguide_type and lib is not None and manhattan_ends:
             decl = lib.layout().pcell_declaration("Waveguide")
@@ -370,12 +372,10 @@ class RoutePCell(pya.PCellDeclarationHelper):
         """The route as PDK cells: the bend cell at each corner, the straight cell (stretched) between."""
         pin_l = self._layer(self.gc_pin_layer)
         dbu = self.layout.dbu
-        bdecl = lib.layout().pcell_declaration(self.bend_cell.strip())
-        if bdecl is None:
-            raise RouteError("Bend cell '%s' is not in library %s." % (self.bend_cell, lib.name()))
-        bci = self.layout.add_pcell_variant(lib, bdecl.id(), {})
+        bci = self._bend_cell_index(lib)
         p_in, t_in, p_out, t_out, corner, d_in, d_out = bend_geometry(self.layout.cell(bci), pin_l)
-        sdecl = lib.layout().pcell_declaration(self.straight_cell.strip()) if self.straight_cell.strip() else None
+        sdecl = lib.layout().pcell_declaration(self.straight_cell.strip()) \
+            if self.straight_cell.strip() and lib is not None and not self.bend_lib.strip() else None
         length_param = None
         if sdecl is not None:
             names = [q.name for q in sdecl.get_parameters()]
@@ -421,6 +421,32 @@ class RoutePCell(pya.PCellDeclarationHelper):
             straight(cur, c - u * d_in)
             cur = c + v * d_out
         straight(cur, wp[-1])
+
+    def _bend_cell_index(self, lib):
+        """Cell index (in this layout) of the bend cell: a PDK PCell, a fixed library cell or a cell of this layout."""
+        name, src = self.bend_cell.strip(), self.bend_lib.strip()
+        if src == ".":
+            if not self.layout.has_cell(name):
+                raise RouteError("Bend cell '%s' is not in this layout any more." % name)
+            return self.layout.cell_by_name(name)
+        if src:
+            blib = None
+            for tech in (self.technology, None):
+                try:
+                    blib = pya.Library.library_by_name(src, tech) if tech else pya.Library.library_by_name(src)
+                except Exception:
+                    blib = None
+                if blib is not None:
+                    break
+            if blib is None:
+                raise RouteError("Library '%s' of bend cell '%s' is not loaded." % (src, name))
+            if not blib.layout().has_cell(name):
+                raise RouteError("Bend cell '%s' is not in library %s." % (name, src))
+            return self.layout.add_lib_cell(blib, blib.layout().cell_by_name(name))
+        bdecl = lib.layout().pcell_declaration(name)
+        if bdecl is None:
+            raise RouteError("Bend cell '%s' is not in library %s." % (self.bend_cell, lib.name()))
+        return self.layout.add_pcell_variant(lib, bdecl.id(), {})
 
     def _gcs(self, rt, lib):
         wp = rt.waypoints

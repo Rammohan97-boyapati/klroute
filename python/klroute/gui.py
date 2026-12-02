@@ -497,6 +497,10 @@ class RouteDock(pya.QDockWidget):
         if view is None or not view.active_cellview().is_valid():
             return None
         lib = _pdk_library(view.active_cellview())
+        own = getattr(self, "own_bends", {}).get(self.bendcell_cb.currentText)
+        if own is not None:
+            # your own bend cell (a cell of this layout or a fixed library cell): the straights are drawn
+            return own[1], "", lib, own[0]
         if lib is None:
             return None
         names = list(lib.layout().pcell_names())
@@ -510,14 +514,14 @@ class RouteDock(pya.QDockWidget):
             if name not in names:
                 return None
         straight = name[:-len("_Bend")] + "_Straight" if name.endswith("_Bend") else ""
-        return name, (straight if straight in names else ""), lib
+        return name, (straight if straight in names else ""), lib, ""
 
     def _apply_bend(self):
         """A PDK bend cell fixes the bend radius: show it (and lock the radius / bend fields)."""
         bc = self.bend_cell()
         if bc is not None:
             try:
-                r = pdk_bend_radius(bc[2], bc[0])
+                r = bend_cell_radius(bc)
                 self.radius_sb.setValue(r)
                 self.info_lbl.setText("Bend cell %s: radius %g um%s" % (
                     bc[0], r, (", straights: %s" % bc[1]) if bc[1] else ", straights drawn"))
@@ -612,6 +616,12 @@ class RouteDock(pya.QDockWidget):
                     self.bendcell_cb.addItem("%s  (radius %g um)" % (name, pdk_bend_radius(_pdk_library(cv), name)))
                 except RouteError:
                     pass
+            # your own 90-degree bend cells (two SiEPIC pins): in this layout and in the libraries
+            self.own_bends = {}
+            for src, name, r in own_bend_cells(view, cv):
+                text = "%s  (radius %g um, %s)" % (name, r, "this layout" if src == "." else "library " + src)
+                self.own_bends[text] = (src, name)
+                self.bendcell_cb.addItem(text)
             i = self.bendcell_cb.findText(sel_bend)
             if i < 0:
                 i = next((k for k in range(self.bendcell_cb.count)
@@ -756,7 +766,7 @@ class RouteDock(pya.QDockWidget):
         radius = self.radius_sb.value
         if bc is not None:
             try:
-                radius = pdk_bend_radius(bc[2], bc[0])
+                radius = bend_cell_radius(bc)
             except RouteError:
                 pass
         return RouteSpec(
@@ -1168,12 +1178,109 @@ def pdk_bend_radius(lib, name):
     return _BEND_R[key]
 
 
+BEND_NAME = re.compile(r"(?i)bend|arc|corner|elbow")
+
+
+def _bend_radius_of(cell, layout):
+    """Radius of a fixed 90-degree bend cell (two SiEPIC pins on PinRec 1/10 at a right angle), or None."""
+    li = layout.find_layer(pya.LayerInfo(1, 10))
+    if li is None:
+        return None
+    try:
+        g = pcell.bend_geometry(cell, li)
+    except Exception:
+        return None
+    return max(g[5], g[6]) if min(g[5], g[6]) > 0 else None
+
+
+def own_bend_cells(view, cv):
+    """
+    [(source, cell name, radius)] of your own 90-degree bend cells: fixed cells with two SiEPIC pins (PinRec) at a
+    right angle, named like a bend (bend / arc / corner / elbow) or selected in the view.  source '.' = this
+    layout, else the library holding it (your libraries, fixed cells of the other libraries of this technology).
+    """
+    out = []
+    ly = cv.layout()
+    try:
+        picked = {o.inst().cell.name for o in view.each_object_selected() if o.is_cell_inst()}
+    except Exception:
+        picked = set()
+    for c in ly.each_cell():
+        if c.is_library_cell() or c.is_pcell_variant() or c.is_proxy():
+            continue
+        if BEND_NAME.search(c.name) or c.name in picked:
+            r = _bend_radius_of(c, ly)
+            if r is not None:
+                out.append((".", c.name, r))
+    tech = cv.technology
+    for lname in pya.Library.library_names():
+        if lname == pcell.LIB_NAME:
+            continue
+        try:
+            lib = pya.Library.library_by_name(lname, tech) if tech else pya.Library.library_by_name(lname)
+        except Exception:
+            lib = None
+        if lib is None:
+            continue
+        lly = lib.layout()
+        for c in lly.each_cell():
+            if c.is_pcell_variant() or c.is_proxy() or not BEND_NAME.search(c.name):
+                continue
+            if lname == BEND_LIBRARY and any(s == "." and n == c.name for s, n, _ in out):
+                continue          # the copy of a bend cell of this layout: listed once, as the layout's
+            r = _bend_radius_of(c, lly)
+            if r is not None:
+                out.append((lname, c.name, r))
+    return out
+
+
+def bend_cell_radius(bc):
+    """Radius the router uses for a bend cell choice (name, straight, PDK lib, source)."""
+    name, _, lib, src = bc
+    if not src:
+        return pdk_bend_radius(lib, name)
+    cv = pya.LayoutView.current().active_cellview()
+    if src == ".":
+        ly = cv.layout()
+    else:
+        tech = cv.technology
+        blib = pya.Library.library_by_name(src, tech) if tech else pya.Library.library_by_name(src)
+        if blib is None:
+            raise RouteError("Library %s is not loaded." % src)
+        ly = blib.layout()
+    r = _bend_radius_of(ly.cell(ly.cell_by_name(name)), ly) if ly.has_cell(name) else None
+    if r is None:
+        raise RouteError("Bend cell %s: not found, or not a 90-degree bend with two SiEPIC pins (PinRec)." % name)
+    return r
+
+
+BEND_LIBRARY = "my_bends"
+_bends_copied = set()
+
+
+def _bend_to_library(cv, name):
+    """Copy bend cell ``name`` of the layout into user library 'my_bends' (once per session). Returns the library name."""
+    key = (cv.layout().technology_name, name)
+    if key not in _bends_copied:
+        ly = cv.layout()
+        userlib.add_cells([ly.cell(ly.cell_by_name(name))], BEND_LIBRARY, cv.technology,
+                          "Bend cells used in klroute routes", replace=True)
+        _bends_copied.add(key)
+    return BEND_LIBRARY
+
+
 def _bend_params(view, cv, d):
     """Route PCell parameters to build the route from PDK bend / straight cells ({} for drawn bends)."""
     bc = d.bend_cell() if d.kind == WG else None
     if bc is None:
         return {}
-    return {"bend_cell": bc[0], "straight_cell": bc[1], "pdk_lib": bc[2].name(), "technology": cv.technology,
+    src = bc[3]
+    if src == ".":
+        # a bend cell of your layout: route cells are built in the klroute library and cannot point into your
+        # layout, so the bend goes into your user library 'my_bends' (saved, loaded with KLayout) and is used from there
+        src = _bend_to_library(cv, bc[0])
+    return {"bend_cell": bc[0], "straight_cell": bc[1], "pdk_lib": bc[2].name() if bc[2] is not None else "",
+            "bend_lib": src, "technology": cv.technology,
             "gc_pin_layer": cv.layout().get_info(_layer_or(view, cv, "PinRec", "1/10")).to_s()}
 
 
@@ -1849,7 +1956,7 @@ def create_route(view, points, d=None, through=False, layer=None, width=None, fo
                     "layers": [layout.get_info(li).to_s() for li, _, _ in parts],
                     "widths": ["%g" % w for _, w, _ in parts],
                     "offsets": ["%g" % o for _, _, o in parts], **bendp})
-                what = "klroute Route cell of PDK cells: %s at the corners, %s between" % (
+                what = "klroute Route cell of bend cells: %s at the corners, %s between" % (
                     bendp["bend_cell"], bendp["straight_cell"] or "drawn straights")
             elif pre is not None and lib is not None and manhattan_ends:
                 decl = lib.layout().pcell_declaration("Waveguide")
