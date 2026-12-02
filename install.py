@@ -23,7 +23,7 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 NAME = "klroute"
-CONTENT = ["grain.xml", "README.md", "LICENSE", "docs", "pymacros", "python", "examples", "tests"]
+CONTENT = ["grain.xml", "README.md", "LICENSE", "docs", "pymacros", "python", "examples", "tests", "tools"]
 SKIP = shutil.ignore_patterns("__pycache__", "*.pyc")
 
 
