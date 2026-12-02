@@ -636,7 +636,7 @@ ring1,40.000,190.000,S</pre>
   <dt>SiEPIC reports "Disconnected pin".</dt>
   <dd>A route end or device port is not connected to anything. That is expected for unused ports.</dd>
   <dt>A GDS file does not open: "Empty cell name (position=…, record number=…)".</dt>
-  <dd>The file has a cell saved without a name, for example after KLayout was closed while a backup or save was being written. Repair a copy with the tool that comes with klroute: <code>python …\KLayout\salt\klroute	oolsix_gds_names.py yourfile.gds</code>. It writes <code>yourfile_fixed.gds</code>, names the cell <code>UNNAMED_1</code> and reconnects its instances; the original file is not changed.</dd>
+  <dd>The file has a cell saved without a name, for example after KLayout was closed while a backup or save was being written. Repair a copy with the tool that comes with klroute: <code>python …\KLayout\salt\klroute\tools\fix_gds_names.py yourfile.gds</code>. It writes <code>yourfile_fixed.gds</code>, names the cell <code>UNNAMED_1</code> and reconnects its instances; the original file is not changed.</dd>
   <dt>Shortcuts changed to Ctrl+Alt+R / Ctrl+Alt+M.</dt>
   <dd>Two klroute packages are installed; the one that loads second uses Ctrl+Alt. Remove one of them to get Ctrl+Shift back.</dd>
 </dl>
