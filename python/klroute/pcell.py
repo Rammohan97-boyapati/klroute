@@ -122,8 +122,11 @@ def bend_geometry(cell, pin_layer):
     A 90-degree bend cell (two pins at right angles, e.g. a PDK <waveguide type>_Bend cell):
     (entry point, travel direction in, exit point, travel direction out, corner point,
     entry->corner length, corner->exit length).  Raises RouteError if it is not such a bend.
+    A cell without any SiEPIC pin: the two open ends of its waveguide are used instead.
     """
-    pins = cell_pins(cell, pin_layer)
+    pins = cell_pins(cell, pin_layer) if pin_layer is not None else {}
+    if not pins:
+        pins = _bend_ends(cell)
     if len(pins) != 2:
         raise RouteError("Bend cell %s needs exactly two pins (found %d)." % (cell.name, len(pins)))
     (n1, (p1, d1)), (n2, (p2, d2)) = sorted(pins.items())
@@ -132,6 +135,24 @@ def bend_geometry(cell, pin_layer):
         raise RouteError("Bend cell %s is not a 90-degree bend." % cell.name)
     corner = pya.DPoint(p1.x, p2.y) if abs(t_in.x) < 0.5 else pya.DPoint(p2.x, p1.y)
     return p1, t_in, p2, t_out, corner, p1.distance(corner), corner.distance(p2)
+
+
+def _bend_ends(cell):
+    """Ends of a bend cell without pins, like cell_pins(): the layer (narrowest first) with two open ends at 90 deg."""
+    from .pins import open_ends
+    ly = cell.layout()
+    best = None
+    for li in ly.layer_indexes():
+        core = pya.Region(cell.begin_shapes_rec(li)).merged()
+        ends = open_ends(core, ly.dbu) if not core.is_empty() else []
+        if len(ends) != 2:
+            continue
+        (c1, u1, w1), (c2, u2, w2) = ends
+        if abs(u1[0] * u2[0] + u1[1] * u2[1]) > 1e-6 or abs(w1 - w2) > 2.5 * ly.dbu:
+            continue
+        if best is None or w1 < best[0]:
+            best = (w1, {"end1": (c1, pya.DVector(*u1)), "end2": (c2, pya.DVector(*u2))})
+    return best[1] if best else {}
 
 
 def _unit(v):
@@ -241,7 +262,7 @@ class RoutePCell(pya.PCellDeclarationHelper):
         self.param("bend_cell", self.TypeString, "PDK bend cell (empty = drawn bends)", default="")
         self.param("straight_cell", self.TypeString, "PDK straight cell (with a length parameter)", default="")
         self.param("bend_lib", self.TypeString,
-                   "Bend cell from: empty = PDK PCell, '.' = a cell of this layout, else a library (fixed cell)", default="")
+                   "Bend cell from: empty = PDK PCell, '.' = a cell of this layout, else a library", default="")
         self.param("via_block", self.TypeDouble, "Via block size [um] (0 = route width, in 5 um units)", default=0.0)
         self.param("via_cut", self.TypeDouble, "Via cut size [um]", default=VIA_CUT)
         self.param("via_space", self.TypeDouble, "Via cut spacing [um]", default=VIA_PITCH - VIA_CUT)
@@ -374,8 +395,9 @@ class RoutePCell(pya.PCellDeclarationHelper):
         dbu = self.layout.dbu
         bci = self._bend_cell_index(lib)
         p_in, t_in, p_out, t_out, corner, d_in, d_out = bend_geometry(self.layout.cell(bci), pin_l)
-        sdecl = lib.layout().pcell_declaration(self.straight_cell.strip()) \
-            if self.straight_cell.strip() and lib is not None and not self.bend_lib.strip() else None
+        slib = self._bend_library() if self.bend_lib.strip() not in ("", ".") else lib   # the straight: same library
+        sdecl = slib.layout().pcell_declaration(self.straight_cell.strip()) \
+            if self.straight_cell.strip() and slib is not None else None
         length_param = None
         if sdecl is not None:
             names = [q.name for q in sdecl.get_parameters()]
@@ -391,7 +413,7 @@ class RoutePCell(pya.PCellDeclarationHelper):
                 return
             u = _unit(v)
             if sdecl is not None:
-                ci = self.layout.add_pcell_variant(lib, sdecl.id(), {length_param: length})
+                ci = self.layout.add_pcell_variant(slib, sdecl.id(), {length_param: length})
                 sp = cell_pins(self.layout.cell(ci), pin_l)
                 (s1, (q1, e1)), _ = sorted(sp.items())
                 travel = pya.DVector(-e1.x, -e1.y)
@@ -422,6 +444,18 @@ class RoutePCell(pya.PCellDeclarationHelper):
             cur = c + v * d_out
         straight(cur, wp[-1])
 
+    def _bend_library(self):
+        """The library named in ``bend_lib``."""
+        src = self.bend_lib.strip()
+        for tech in (self.technology, None):
+            try:
+                blib = pya.Library.library_by_name(src, tech) if tech else pya.Library.library_by_name(src)
+            except Exception:
+                blib = None
+            if blib is not None:
+                return blib
+        raise RouteError("Library '%s' of bend cell '%s' is not loaded." % (src, self.bend_cell.strip()))
+
     def _bend_cell_index(self, lib):
         """Cell index (in this layout) of the bend cell: a PDK PCell, a fixed library cell or a cell of this layout."""
         name, src = self.bend_cell.strip(), self.bend_lib.strip()
@@ -430,16 +464,10 @@ class RoutePCell(pya.PCellDeclarationHelper):
                 raise RouteError("Bend cell '%s' is not in this layout any more." % name)
             return self.layout.cell_by_name(name)
         if src:
-            blib = None
-            for tech in (self.technology, None):
-                try:
-                    blib = pya.Library.library_by_name(src, tech) if tech else pya.Library.library_by_name(src)
-                except Exception:
-                    blib = None
-                if blib is not None:
-                    break
-            if blib is None:
-                raise RouteError("Library '%s' of bend cell '%s' is not loaded." % (src, name))
+            blib = self._bend_library()
+            decl = blib.layout().pcell_declaration(name)
+            if decl is not None:
+                return self.layout.add_pcell_variant(blib, decl.id(), {})
             if not blib.layout().has_cell(name):
                 raise RouteError("Bend cell '%s' is not in library %s." % (name, src))
             return self.layout.add_lib_cell(blib, blib.layout().cell_by_name(name))

@@ -139,8 +139,8 @@ def panel_layers(view):
     return out
 
 
-def resolve_layer(view, cv, text):
-    """Layer index for 'Si', 'Si  (1/0)' or '1/0'; the layer is created if needed."""
+def _layer_numbers(view, cv, text):
+    """(layer, datatype) for 'Si', 'Si  (1/0)' or '1/0'."""
     text = (text or "").strip()
     m = re.search(r"(\d+)\s*/\s*(\d+)\s*\)?\s*$", text)
     if m:
@@ -155,7 +155,12 @@ def resolve_layer(view, cv, text):
             ld = _tech_layer_names(cv).get(text)
         if ld is None:
             raise RouteError("Unknown layer %r: not in the layer panel or the technology's .lyp." % text)
-    return cv.layout().layer(pya.LayerInfo(ld[0], ld[1]))
+    return ld
+
+
+def resolve_layer(view, cv, text):
+    """Layer index for 'Si', 'Si  (1/0)' or '1/0'; the layer is created if needed."""
+    return cv.layout().layer(pya.LayerInfo(*_layer_numbers(view, cv, text)))
 
 
 def _panel_layer(view, cv):
@@ -499,16 +504,15 @@ class RouteDock(pya.QDockWidget):
         lib = _pdk_library(view.active_cellview())
         own = getattr(self, "own_bends", {}).get(self.bendcell_cb.currentText)
         if own is not None:
-            # your own bend cell (a cell of this layout or a fixed library cell): the straights are drawn
-            return own[1], "", lib, own[0]
-        if lib is None:
-            return None
-        names = list(lib.layout().pcell_names())
+            # a bend cell of this layout or of any library; straights: the matching straight PCell, else drawn
+            return own[1], own[2], lib, own[0]
+        names = list(lib.layout().pcell_names()) if lib is not None else []
         if self.bendcell_cb.currentIndex == 1:
             pre = self.preset()
             name = (pre.name + "_Bend") if pre else ""
             if name not in names:
-                return None
+                hit = getattr(self, "auto_bends", {}).get(pre.name if pre else "", (None, ""))[0]
+                return (hit[1], hit[2], lib, hit[0]) if hit else None
         else:
             name = self.bendcell_cb.currentText.split("  (")[0]
             if name not in names:
@@ -524,13 +528,28 @@ class RouteDock(pya.QDockWidget):
                 r = bend_cell_radius(bc)
                 self.radius_sb.setValue(r)
                 self.info_lbl.setText("Bend cell %s: radius %g um%s" % (
-                    bc[0], r, (", straights: %s" % bc[1]) if bc[1] else ", straights drawn"))
+                    bc[0], r, (", straights: %s" % bc[1]) if bc[1] else ", straights drawn") + self.bend_warning(bc))
             except RouteError as e:
                 self.info_lbl.setText(str(e))
         elif self.bendcell_cb.currentIndex == 1 and self.kind == WG:
             pre = self.preset()
-            self.info_lbl.setText("No PDK bend cell for %s - bends are drawn" % (pre.name if pre else "Custom"))
+            why = getattr(self, "auto_bends", {}).get(pre.name if pre else "", (None, ""))[1]
+            self.info_lbl.setText("No PDK bend cell for %s - bends are drawn%s" % (
+                pre.name if pre else "Custom", ("\n" + why) if why else ""))
         self._update_enabled()
+
+    def bend_warning(self, bc):
+        """Line for the window when the bend cell does not fit the waveguide (other width or layer), or ""."""
+        try:
+            view = pya.LayoutView.current()
+            cv = view.active_cellview()
+            pre = self.preset()
+            core = _preset_core(view, cv, pre) if pre is not None else \
+                (_layer_numbers(view, cv, self.layer_cb.currentText), self.width_sb.value)
+            text = bend_mismatch(cv, bc, core)
+        except Exception:
+            return ""                       # e.g. no layer chosen yet
+        return ("\nWARNING: " + text) if text else ""
 
     def wire_choice(self):
         """'auto', 'none' or the PDK wire PCell name chosen in 'PDK wire cell'."""
@@ -569,6 +588,9 @@ class RouteDock(pya.QDockWidget):
             self.info_lbl.setText("%s: %s" % (p.name, ", ".join(
                 "%s %.3g um%s" % (c.layer, c.width, (" @ %+.3g" % c.offset) if c.offset else "")
                 for c in p.components)))
+            why = getattr(self, "auto_bends", {}).get(p.name, (None, ""))[1]
+            if self.kind == WG and self.bendcell_cb.currentIndex == 1 and why:
+                self.info_lbl.setText(self.info_lbl.text + "\nBends are drawn: " + why)
         self._update_enabled()
 
     def refresh(self, view=None):
@@ -616,12 +638,16 @@ class RouteDock(pya.QDockWidget):
                     self.bendcell_cb.addItem("%s  (radius %g um)" % (name, pdk_bend_radius(_pdk_library(cv), name)))
                 except RouteError:
                     pass
-            # your own 90-degree bend cells (two SiEPIC pins): in this layout and in the libraries
+            # 90-degree bend cells of this layout and of all libraries of the technology (fixed cells and PCells)
             self.own_bends = {}
-            for src, name, r in own_bend_cells(view, cv):
+            skipped = []
+            own_list = own_bend_cells(view, cv, skipped)
+            for src, name, r in own_list:
                 text = "%s  (radius %g um, %s)" % (name, r, "this layout" if src == "." else "library " + src)
-                self.own_bends[text] = (src, name)
+                self.own_bends[text] = (src, name, straight_partner(cv, src, name))
                 self.bendcell_cb.addItem(text)
+            self.bendcell_cb.setToolTip("Bend cells of this layout and of the libraries of this technology." + (
+                "\nNot listed (not a 90-degree bend with two ends): " + ", ".join(sorted(skipped)) if skipped else ""))
             i = self.bendcell_cb.findText(sel_bend)
             if i < 0:
                 i = next((k for k in range(self.bendcell_cb.count)
@@ -630,6 +656,9 @@ class RouteDock(pya.QDockWidget):
             self.bendcell_cb.blockSignals(False)
 
         self.presets = {p.name: p for p in tech_waveguides(cv)}
+        if self.kind == WG:
+            self.auto_bends = {p.name: _matching_bend(view, cv, p, self.own_bends.values())
+                               for p in self.presets.values()}
         self.preset_cb.clear()
         self.preset_cb.addItem(CUSTOM)
         self.preset_cb.addItems(list(self.presets))
@@ -1182,24 +1211,150 @@ BEND_NAME = re.compile(r"(?i)bend|arc|corner|elbow")
 
 
 def _bend_radius_of(cell, layout):
-    """Radius of a fixed 90-degree bend cell (two SiEPIC pins on PinRec 1/10 at a right angle), or None."""
-    li = layout.find_layer(pya.LayerInfo(1, 10))
-    if li is None:
-        return None
+    """Radius of a 90-degree bend cell (two SiEPIC pins on PinRec 1/10, or two open ends, at 90 deg), or None."""
     try:
-        g = pcell.bend_geometry(cell, li)
+        g = pcell.bend_geometry(cell, layout.find_layer(pya.LayerInfo(1, 10)))
     except Exception:
         return None
-    return max(g[5], g[6]) if min(g[5], g[6]) > 0 else None
+    return round(max(g[5], g[6]), 6) if min(g[5], g[6]) > 0 else None
 
 
-def own_bend_cells(view, cv):
+def _pcell_bend_radius(lib, name):
+    """Radius of a bend PCell (default parameters) of any library, or None if it is not a 90-degree bend."""
+    key = (lib.id(), name)
+    if key not in _BEND_R:
+        r = None
+        try:
+            ly = pya.Layout()
+            ly.technology_name = lib.layout().technology_name
+            c = ly.cell(ly.add_pcell_variant(lib, lib.layout().pcell_declaration(name).id(), {}))
+            r = _bend_radius_of(c, ly)
+        except Exception:
+            pass
+        _BEND_R[key] = r
+    return _BEND_R[key]
+
+
+def _library(cv, name):
+    tech = cv.technology
+    try:
+        return pya.Library.library_by_name(name, tech) if tech else pya.Library.library_by_name(name)
+    except Exception:
+        return None
+
+
+_CORE_W = {}
+
+
+def _core_width_at(cell, ld, p, inward):
+    """Width of the shape on layer ``ld`` at pin position ``p`` (measured just inside the pin), 0.0 if none."""
+    ly = cell.layout()
+    li = ly.find_layer(pya.LayerInfo(*ld))
+    if li is None:
+        return 0.0
+    side = pya.DVector(-inward.y * 100.0, inward.x * 100.0)
+    a, b = p + inward * 0.002, p + inward * 0.012
+    cut = pya.Region(cell.begin_shapes_rec(li)) & pya.Region(pya.DBox(a - side, b + side).to_itype(ly.dbu))
+    at = pya.Region(pya.DBox(p, p).enlarged(0.02, 0.02).to_itype(ly.dbu))
+    w = [max(q.bbox().width(), q.bbox().height()) * ly.dbu for q in cut.merged().interacting(at).each()]
+    return max(w) if w else 0.0
+
+
+def _cell_core_width(cv, src, name, lib, ld):
+    """Core width on layer ``ld`` at the first pin of a bend / straight cell (source as in own_bend_cells, "" = ``lib``)."""
+    if src == ".":
+        ly = cv.layout()
+        cell, key = ly.cell(ly.cell_by_name(name)), None
+    else:
+        blib = _library(cv, src) if src else lib
+        key = (blib.id(), name, ld)
+        if key in _CORE_W:
+            return _CORE_W[key]
+        decl = blib.layout().pcell_declaration(name)
+        if decl is None:
+            ly = blib.layout()
+            cell, key = ly.cell(ly.cell_by_name(name)), None
+        else:
+            ly = pya.Layout()
+            ly.technology_name = blib.layout().technology_name
+            cell = ly.cell(ly.add_pcell_variant(blib, decl.id(), {}))
+    li = ly.find_layer(pya.LayerInfo(1, 10))
+    pins = pcell.cell_pins(cell, li) if li is not None else {}
+    if pins:
+        p, out = sorted(pins.items())[0][1]
+        w = _core_width_at(cell, ld, p, pya.DVector(-out.x, -out.y))
+    else:
+        g = pcell.bend_geometry(cell, li)
+        w = _core_width_at(cell, ld, g[0], g[1])
+    if key is not None:
+        _CORE_W[key] = w
+    return w
+
+
+def _preset_core(view, cv, pre):
+    """((layer, datatype), width) of the core of a waveguide type."""
+    core = next((c for c in pre.components if not c.offset and abs(c.width - pre.width) < 1e-9), None)
+    return _layer_numbers(view, cv, core.layer if core else P["core"][0][1]), pre.width
+
+
+def bend_mismatch(cv, bc, core):
+    """Why bend cell ``bc`` does not fit a waveguide with ``core`` ((layer, datatype), width), or ""."""
+    ld, width = core
+    w = _cell_core_width(cv, bc[3], bc[0], bc[2], ld)
+    if w == 0:
+        return "%s has no waveguide on layer %d/%d of this waveguide." % (bc[0], ld[0], ld[1])
+    if abs(w - width) > 0.0055:
+        return "%s is %g um wide, this waveguide %g um." % (bc[0], round(w, 3), width)
+    return ""
+
+
+def straight_partner(cv, src, name):
+    """The straight PCell that goes with a bend PCell of a library (..._Bend... -> ..._Straight...), or ""."""
+    lib = _library(cv, src) if src != "." else None
+    if lib is None or lib.layout().pcell_declaration(name) is None:
+        return ""
+    straight = re.sub(r"(?i)(circular|euler)?bend", "Straight", name)
+    decl = lib.layout().pcell_declaration(straight) if straight != name else None
+    if decl is None or not any("length" in q.name.lower() for q in decl.get_parameters()):
+        return ""
+    return straight
+
+
+def _matching_bend(view, cv, pre, bends):
     """
-    [(source, cell name, radius)] of your own 90-degree bend cells: fixed cells with two SiEPIC pins (PinRec) at a
-    right angle, named like a bend (bend / arc / corner / elbow) or selected in the view.  source '.' = this
-    layout, else the library holding it (your libraries, fixed cells of the other libraries of this technology).
+    'auto' for PDKs whose bends are not named <waveguide type>_Bend: the bend cell with the name of the waveguide
+    type in it (with or without its first words, e.g. type 'X_Rib_TE' and bend 'Rib_TE_Bend90').
+    Returns ((source, name, straight) or None, why not).
+    """
+    words = [w for w in re.split(r"[^A-Za-z0-9]+", pre.name) if w]
+    why = ""
+    for k in range(max(1, len(words) - 1)):
+        part = "_%s_" % "_".join(words[k:]).lower()
+        for src, name, straight in bends:
+            if src == "." or part not in "_%s_" % re.sub(r"[^A-Za-z0-9]+", "_", name).lower():
+                continue
+            try:
+                bad = bend_mismatch(cv, (name, straight, None, src), _preset_core(view, cv, pre))
+            except Exception:
+                continue
+            if not bad:
+                return (src, name, straight), ""
+            why = why or bad
+    return None, why
+
+
+def own_bend_cells(view, cv, skipped=None):
+    """
+    [(source, cell name, radius)] of the 90-degree bend cells besides the PCells of the PDK's waveguide library:
+    cells named like a bend (bend / arc / corner / elbow) or selected in the view, with two SiEPIC pins (PinRec) or
+    two open waveguide ends at a right angle.  source '.' = this layout, else the library holding it: fixed cells
+    and PCells of your libraries and of all libraries of this technology.
+    ``skipped`` (a list) gets 'library.cell' of the cells named 'bend' that cannot be used.
     """
     out = []
+    skipped = [] if skipped is None else skipped
+    pdk = _pdk_library(cv)
+    pdk_listed = pdk_bend_cells(pdk)
     ly = cv.layout()
     try:
         picked = {o.inst().cell.name for o in view.each_object_selected() if o.is_cell_inst()}
@@ -1223,6 +1378,16 @@ def own_bend_cells(view, cv):
         if lib is None:
             continue
         lly = lib.layout()
+        for name in sorted(lly.pcell_names()) if lib.technologies() else ():     # not the general-purpose libraries
+            if name != name.strip() or not BEND_NAME.search(name):
+                continue
+            if pdk is not None and lib.id() == pdk.id() and name in pdk_listed:
+                continue
+            r = _pcell_bend_radius(lib, name)
+            if r is not None:
+                out.append((lname, name, r))
+            elif "bend" in name.lower():
+                skipped.append("%s.%s" % (lname, name))
         for c in lly.each_cell():
             if c.is_pcell_variant() or c.is_proxy() or not BEND_NAME.search(c.name):
                 continue
@@ -1231,6 +1396,8 @@ def own_bend_cells(view, cv):
             r = _bend_radius_of(c, lly)
             if r is not None:
                 out.append((lname, c.name, r))
+            elif "bend" in c.name.lower():
+                skipped.append("%s.%s" % (lname, c.name))
     return out
 
 
@@ -1248,9 +1415,14 @@ def bend_cell_radius(bc):
         if blib is None:
             raise RouteError("Library %s is not loaded." % src)
         ly = blib.layout()
+        if ly.pcell_declaration(name) is not None:
+            r = _pcell_bend_radius(blib, name)
+            if r is None:
+                raise RouteError("Bend cell %s is not a 90-degree bend." % name)
+            return r
     r = _bend_radius_of(ly.cell(ly.cell_by_name(name)), ly) if ly.has_cell(name) else None
     if r is None:
-        raise RouteError("Bend cell %s: not found, or not a 90-degree bend with two SiEPIC pins (PinRec)." % name)
+        raise RouteError("Bend cell %s: not found, or not a 90-degree bend with two pins or two open ends." % name)
     return r
 
 
@@ -2073,6 +2245,8 @@ def create_route(view, points, d=None, through=False, layer=None, width=None, fo
     ports_msg = ["%s at %s.%s" % (e, q["device"], q["name"]) for e, q in (("A", sp), ("B", ep)) if q]
     if ports_msg:
         msg += "\nConnected to port " + ", ".join(ports_msg)
+    if rt.spec.is_waveguide and d.bend_cell() is not None:
+        msg += d.bend_warning(d.bend_cell())
     d.info_lbl.setText(msg)
     _status(msg)
     return rt
