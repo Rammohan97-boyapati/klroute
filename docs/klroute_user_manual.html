@@ -287,6 +287,7 @@ footer { margin-top: 64px; padding-top: 16px; border-top: 1px solid var(--line);
 <ul>
   <li>Click each corner. <strong>Double-click</strong> or press <kbd>Enter</kbd> to finish. <kbd>Backspace</kbd> removes the last point.</li>
   <li><span class="ui">Segments</span> limits each segment to <em>Manhattan (90°)</em>, <em>45°</em> or <em>Any angle</em>.</li>
+  <li>Hold <kbd>Shift</kbd> to keep the segment straight (horizontal or vertical), whatever <span class="ui">Segments</span> is set to. Near a device port that is not on that line, the point stops level with the port, so the next segment can go straight into it.</li>
   <li>Clicks snap to the grid and to device ports. Clicking a port after the first point finishes the route there.</li>
   <li>A live preview follows the mouse.</li>
 </ul>
@@ -412,7 +413,7 @@ output GC:  out_&lt;TE|TM&gt;_&lt;1550|1310&gt;_device_&lt;deviceID&gt;</pre>
 <h3>Changing layer while drawing</h3>
 <p>In Path mode, at the corner where the route should continue on another metal:</p>
 <ul>
-  <li><kbd>Shift</kbd>+click the corner, or</li>
+  <li><kbd>Ctrl</kbd>+click the corner, or</li>
   <li>press <kbd>V</kbd> right after clicking it, or</li>
   <li>press <span class="ui">Change metal layer here (via)</span> in the window.</li>
 </ul>
@@ -578,7 +579,8 @@ ring1,40.000,190.000,S</pre>
     <tr><td>Double-click, <kbd>Enter</kbd></td><td class="wrap">finish the path; end a chain</td></tr>
     <tr><td><kbd>Backspace</kbd></td><td class="wrap">remove the last corner (Path)</td></tr>
     <tr><td><kbd>Esc</kbd>, right-click</td><td class="wrap">cancel the route or step in progress; end a chain</td></tr>
-    <tr><td><kbd>Shift</kbd>+click, <kbd>V</kbd></td><td class="wrap">metal Path mode: change metal layer at this corner, with a via</td></tr>
+    <tr><td>Hold <kbd>Shift</kbd></td><td class="wrap">Path mode: keep the segment horizontal or vertical</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+click, <kbd>V</kbd></td><td class="wrap">metal Path mode: change metal layer at this corner, with a via</td></tr>
     <tr><td><kbd>Ctrl+Z</kbd></td><td class="wrap">undo the last route, label, pin, attach or bridge (each is one step)</td></tr>
     <tr><td>Partial tool</td><td class="wrap">drag a route corner; the route is redrawn</td></tr>
     <tr><td>Double-click a route (Select tool)</td><td class="wrap">edit its settings</td></tr>

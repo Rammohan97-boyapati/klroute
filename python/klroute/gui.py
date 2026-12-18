@@ -289,7 +289,7 @@ class RouteDock(pya.QDockWidget):
         # kept (hidden) for the settings / scripts: checked = a PDK wire cell may be used
         self.pdkwire_ck = pya.QCheckBox(P["wire_label"], w)
         self.pdkwire_ck.hide()
-        self.switch_btn = pya.QPushButton("Change metal layer here (via)  -  or Shift+click / V while drawing", w)
+        self.switch_btn = pya.QPushButton("Change metal layer here (via)  -  or Ctrl+click / V while drawing", w)
         self.switch_btn.clicked(lambda *args: switch_layer_now())
         form.addRow(self.switch_btn)
         self.viaset_btn = pya.QPushButton("Via settings (cut, spacing, enclosure, exclusion)...", w)
@@ -1094,6 +1094,11 @@ def port_near(view, cv, p, radius):
         if dist <= radius and (best is None or dist < best[0]):
             best = (dist, q)
     return best[1] if best else None
+
+
+def straight_point(last, p):
+    """``p`` moved onto the horizontal or vertical line through ``last``, whichever is nearer."""
+    return pya.DPoint(p.x, last.y) if abs(p.x - last.x) >= abs(p.y - last.y) else pya.DPoint(last.x, p.y)
 
 
 def _end_ports(view, d, points, force=False):
@@ -2499,7 +2504,7 @@ def switch_layer_now():
     pl = _plugins.get(METAL)
     if pl is None or not pl.points:
         _status("Layer change: start drawing a metal path first (Click mode Path), then press this button, "
-                "Shift+click a corner, or press V")
+                "Ctrl+click a corner, or press V")
         return
     pl.toggle_switch()
 
@@ -4807,7 +4812,8 @@ class RoutePlugin(pya.Plugin):
             _status("Route chain: click the first component (GC or device); each next click links it to the previous one")
         elif d.path_mode():
             _status("Route: click the corner points, double-click to finish (Backspace: undo point, Esc: cancel)"
-                    + ("; Shift+click or V: change metal layer (via)" if self.kind == METAL else ""))
+                    + "; hold Shift: straight (horizontal / vertical)"
+                    + ("; Ctrl+click or V: change metal layer (via)" if self.kind == METAL else ""))
         else:
             _status("Route: click start point A (right click / Esc cancels)")
 
@@ -4856,10 +4862,20 @@ class RoutePlugin(pya.Plugin):
             mag = 1.0
         return port_near(self._view, cv, p, SNAP_PIXELS / max(mag, 1e-9))
 
-    def _point(self, p):
-        """(point, port): snapped to a device port if one is close, else to the grid (+ angle constraint)."""
+    def _point(self, p, buttons=0):
+        """
+        (point, port): snapped to a device port if one is close, else to the grid (+ angle constraint).
+        Path mode with Shift held: always straight (horizontal / vertical) from the last point, whatever 'Segments'
+        says; close to a port that is not on that line, the point stops level with the port.
+        """
         d = dock(None, self.kind)
         port = self._port(p)
+        if buttons & pya.ButtonState.ShiftKey and d.path_mode() and self.points:
+            last = self.points[-1]
+            q = straight_point(last, port["pos"] if port is not None else self._snap(p))
+            if port is not None and (q - port["pos"]).abs() < 1e-6:
+                return port["pos"], port
+            return q, None
         if port is not None:
             return port["pos"], port
         p = self._snap(p)
@@ -5210,7 +5226,7 @@ class RoutePlugin(pya.Plugin):
             hit = object_at(self._view, self._view.active_cellview(), p, self._snap_radius(), skip=is_link_skip)
             self._chain_markers(hit if hit and (not self.chain or hit[0] != self.chain[-1][0]) else None)
             return False
-        q, port = self._point(p)
+        q, port = self._point(p, buttons)
         if self.points:
             self._preview(self.points + [q], port)
             return True
@@ -5285,15 +5301,15 @@ class RoutePlugin(pya.Plugin):
         if d.chain_mode():
             self._chain_click(p)
             return True
-        p, port = self._point(p)
+        p, port = self._point(p, buttons)
         if self.points and (p - self.points[-1]).abs() < 1e-9:
             return True
         self.points.append(p)
         if port is not None and d.path_mode() and len(self.points) >= 2:
             self._finish()  # ending on a device port completes the route
             return True
-        if buttons & pya.ButtonState.ShiftKey and self.kind == METAL and d.path_mode() and len(self.points) >= 2:
-            self.toggle_switch()   # Shift+click: change the metal layer at this corner (via)
+        if buttons & pya.ButtonState.ControlKey and self.kind == METAL and d.path_mode() and len(self.points) >= 2:
+            self.toggle_switch()   # Ctrl+click: change the metal layer at this corner (via)
             return True
         if len(self.points) == 1:
             try:
@@ -5318,7 +5334,7 @@ class RoutePlugin(pya.Plugin):
         if not prio or not self.points:
             return False
         if dock(None, self.kind).path_mode():
-            p, _ = self._point(p)
+            p, _ = self._point(p, buttons)
             if (p - self.points[-1]).abs() > 1e-9:
                 self.points.append(p)
             self._finish()

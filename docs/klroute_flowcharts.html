@@ -160,7 +160,7 @@ flowchart TD
   C --> E(["Click the next corner"])
   D --> E
   E --> F["Keep the segment Manhattan, 45 degree or any angle (Segments)"]
-  F --> G{"Metal window: Shift+click or V?"}
+  F --> G{"Metal window: Ctrl+click or V?"}
   G -->|yes| H[/"Via dialog: next metal, via layer, sizes"/]
   H --> I["Mark a layer change at this corner"]
   I --> E
@@ -295,10 +295,10 @@ flowchart TD
 </pre></div>
 
 <h2 id="layerchange">Layer change while drawing <span class="tag metal">metal</span></h2>
-<p class="what">Path mode in the Metal window: Shift+click a corner, press V, or use the panel button.</p>
+<p class="what">Path mode in the Metal window: Ctrl+click a corner, press V, or use the panel button.</p>
 <div class="chart"><pre class="mermaid">
 flowchart TD
-  A(["Shift+click a corner or press V"]) --> B{"Already a change at this corner?"}
+  A(["Ctrl+click a corner or press V"]) --> B{"Already a change at this corner?"}
   B -->|yes| C["Undo the change at this corner"]
   B -->|no| D[/"Via dialog: continue on metal, via layer (required), sizes, exclusion"/]
   D -->|Cancel| E["No change"]

@@ -18,7 +18,7 @@ Bridge crosses a wire, Add Pins and Attach ([MP4 version with voice-over](docs/k
 * **Waveguides** with circular or Euler bends, or built from the PDK's own bend and straight cells. PDK waveguide types
   are read from the technology's `WAVEGUIDES.xml`, and the PDK's `Waveguide` cell is used where possible.
 * **Metal** with square corners, drawn as the PDK's wire cell (e.g. `Wireguide`) or a klroute Route cell. Vias are added
-  where a route lands on another metal. A route can change metal along the way (Shift+click or V), and *Bridge* mode lets a wire hop over another one.
+  where a route lands on another metal. A route can change metal along the way (Ctrl+click or V), and *Bridge* mode lets a wire hop over another one.
 * **Auto-route** picks the straight, L, Z, S, U or detour shape that fits the bend radius. With *Route around other devices*
   on, it searches a Manhattan path that keeps clear of other components (DevRec).
 * **Chain** links components two at a time, port to port, with a dialog for the ports, waveguide type, bend cell and labels.
