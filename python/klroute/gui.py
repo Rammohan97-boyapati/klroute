@@ -1027,6 +1027,26 @@ def gc_end_dirs(view, d, sp=None, ep=None):
             letter if mode in (1, 3) and ep is None else None)
 
 
+def _through_free_ends(pts, spec, sp, ep):
+    """
+    route_through(); a first / last segment too short for its bend is run straight on until the bend fits, unless
+    that end is on a device port.  The route gets ``end_added`` (um added at the start, at the end).
+    """
+    try:
+        return route_through(pts, spec)
+    except RouteError:
+        have = end_straights(pts, spec) if spec.is_waveguide else None
+        if have is None:
+            raise
+        add = [math.ceil(-h * 1000.0 - 1e-6) / 1000.0 if h < -1e-6 and port is None else 0.0
+               for h, port in zip(have, (sp, ep))]
+        if max(add) <= 0:
+            raise
+        rt = route_through(_extend_ends(pts, add[0], add[1]), spec)
+        rt.end_added = tuple(add)
+        return rt
+
+
 def compute(d, points, sp=None, ep=None, view=None):
     """
     Path mode: route through all points.  Auto mode: auto-route first -> last point.
@@ -1036,7 +1056,7 @@ def compute(d, points, sp=None, ep=None, view=None):
     spec = d.spec()
     if d.path_mode():
         lead = max(2.0 * spec.bend_radius, spec.min_clearance, 2.0 * spec.width)
-        return route_through(align_to_ports(points, sp, ep, lead), spec)
+        return _through_free_ends(align_to_ports(points, sp, ep, lead), spec, sp, ep)
     sd, ed = d.directions()
     gs, ge = gc_end_dirs(view, d, sp, ep)
     sd, ed = gs or sd, ge or ed
@@ -2086,7 +2106,16 @@ def create_route(view, points, d=None, through=False, layer=None, width=None, fo
                                       None if spec.is_waveguide else [li for li, _, _ in parts])
             if moved:
                 rt = route_through(new, spec)
-        rt = _straight_free_ends(view, cv, rt, to_cell, [li for li, _, _ in parts[:1]])
+        core_l = [li for li, _, _ in parts[:1]]
+        end_added = getattr(rt, "end_added", (0.0, 0.0))
+        wp = rt.waypoints
+        for add, q, before in zip(end_added, (wp[0], wp[-1]), (wp[1], wp[-2])):
+            u = (q - before) * (1.0 / (q - before).abs())
+            if add > 0 and not _free_ahead(cv, q - u * add, u, add, rt.spec.width, to_cell, core_l):
+                raise RouteError("The path ends %.3f um too short for its last bend (bend radius %g um), and there is a "
+                                 "waveguide in the way of running it straight on. Move the end point or reduce the "
+                                 "radius." % (add, rt.spec.bend_radius))
+        rt = _straight_free_ends(view, cv, rt, to_cell, core_l)
         corners = _on_grid(pya.DPath(rt.waypoints, rt.spec.width).transformed(to_cell), layout.dbu)
         via_params, via_where, via_cut, vspec = via_needs(view, cv, d, parts[0][0], rt, force_via, via_spec)
         # the metal covers the whole via: run each end that has a via across it
@@ -2236,6 +2265,9 @@ def create_route(view, points, d=None, through=False, layer=None, width=None, fo
             view.commit()
     view.add_missing_layers()
     msg = "%s: length %.4f um, %d bend(s)" % (what, rt.length, rt.bends)
+    for add, name in zip(end_added, ("start", "end")):
+        if add > 0:
+            msg += "\nThe %s was run %g um straight on, so that its bend fits" % (name, round(add, 3))
     if via_where:
         msg += "\nVia (%s) to %s at the %s" % (((layout.get_info(via_cut).name or layout.get_info(via_cut).to_s())
                                                if via_cut is not None else "contact, no cut"),
@@ -2257,6 +2289,14 @@ def create_route(view, points, d=None, through=False, layer=None, width=None, fo
     return rt
 
 
+def _free_ahead(cv, q, u, length, width, to_cell, core):
+    """True if nothing on the ``core`` layers is in the way of a ``width`` wide straight from ``q`` along ``u``."""
+    dbu = cv.layout().dbu
+    strip = pya.Region(pya.DPath([q + u * dbu, q + u * length], width).transformed(to_cell).polygon().to_itype(dbu))
+    box = strip.bbox().to_dtype(dbu)
+    return all(pya.Region(cv.cell.begin_shapes_rec_touching(li, box)).interacting(strip).is_empty() for li in core)
+
+
 def _straight_free_ends(view, cv, rt, to_cell, core):
     """
     A waveguide that ends with a bend: run its free ends straight on until there is ``spec.end_straight`` after
@@ -2273,10 +2313,7 @@ def _straight_free_ends(view, cv, rt, to_cell, core):
         if add < dbu or port_near(view, cv, q, PORT_TOL) is not None:
             continue
         u = (q - before) * (1.0 / (q - before).abs())
-        strip = pya.Region(pya.DPath([q + u * dbu, q + u * add], rt.spec.width).transformed(to_cell)
-                           .polygon().to_itype(dbu))
-        box = strip.bbox().to_dtype(dbu)
-        if all(pya.Region(cv.cell.begin_shapes_rec_touching(li, box)).interacting(strip).is_empty() for li in core):
+        if _free_ahead(cv, q, u, add, rt.spec.width, to_cell, core):
             ext[k] = add
     return route_through(_extend_ends(wp, ext[0], ext[1]), rt.spec) if max(ext) > 0 else rt
 
